@@ -16,6 +16,7 @@ from homeassistant.core import Context, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import async_get as async_get_device_registry
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt
 
 if TYPE_CHECKING:
@@ -75,6 +76,7 @@ class PowerLoadBalancer:
     _main_power_sensor_unsub: Callable[[], None] | None
     _monitored_sensors_unsub: Callable[[], None] | None
     _appliance_unsub: Callable[[], None] | None
+    _availability_start_unsub: Callable[[], None] | None
     _power_monitor: PowerMonitor
     _appliance_controller: ApplianceController
     _balancing_engine: BalancingEngine
@@ -106,6 +108,7 @@ class PowerLoadBalancer:
         self._main_power_sensor_unsub = None
         self._monitored_sensors_unsub = None
         self._appliance_unsub = None
+        self._availability_start_unsub = None
         self._was_over_budget = False
         self._unavailable_entities = {}
         self._availability_events = []
@@ -184,7 +187,9 @@ class PowerLoadBalancer:
                 self._handle_appliance_state_change,
             )
 
-        self._initialize_availability_tracking()
+        self._availability_start_unsub = async_at_started(
+            self.hass, self._initialize_availability_tracking
+        )
         self._initialize_controllability_tracking()
 
         _LOGGER.debug("PowerLoadBalancer setup complete.")
@@ -294,8 +299,9 @@ class PowerLoadBalancer:
             state,
         )
 
-    def _initialize_availability_tracking(self) -> None:
-        """Capture initial availability of all entities relevant to balancing."""
+    @callback
+    def _initialize_availability_tracking(self, hass: HomeAssistant) -> None:
+        """Capture initial availability after Home Assistant has started."""
         tracked_entities: list[tuple[str, str]] = [
             (self._main_power_sensor_entity_id, "main_power_sensor"),
         ]
@@ -309,7 +315,7 @@ class PowerLoadBalancer:
         )
 
         for entity_id, entity_type in tracked_entities:
-            state = self.hass.states.get(entity_id)
+            state = hass.states.get(entity_id)
             state_value = state.state if state is not None else None
             if state is None or state_value in ("unknown", "unavailable"):
                 self._mark_entity_unavailable(entity_id, entity_type, state_value)
@@ -408,6 +414,10 @@ class PowerLoadBalancer:
                 logger.debug("Unsubscribing from appliance events")
                 self._appliance_unsub()
                 self._appliance_unsub = None
+
+            if self._availability_start_unsub:
+                self._availability_start_unsub()
+                self._availability_start_unsub = None
 
             self._power_monitor.clear_tracking()
             self._appliance_controller.cleanup()
